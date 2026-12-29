@@ -1,6 +1,6 @@
 services:
   - type: web
-    name: uno-multiplayer-game
+    name: uno
     runtime: python
     plan: free
     buildCommand: ""

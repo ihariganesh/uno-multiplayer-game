@@ -2,6 +2,11 @@
 
 A self-contained, real-time multiplayer **UNO** web game built with zero third-party dependencies — using only the Python standard library on the backend and vanilla HTML5/CSS3/ES6 JavaScript on the frontend. Friends on separate laptops, phones, or tablets on the same network can join and play together immediately with no build step or internet/CDN requirements.
 
+### Highlights
+
+- **Visual Showcase Table & Card Animations**: Casino-felt table design with active-color ambient halo, crisp layered UNO cards, action callouts, and distinct deal, draw, and play animations across desktop and mobile (`>= 360px`).
+- **Real-Time Room Text Chat**: Built-in room-scoped chat available in both the lobby and active gameplay, synchronized over WebSockets with sender identity, safe plain-text rendering, and history across reconnects and rematches.
+
 ## Requirements
 
 - **Python >= 3.10**
@@ -33,14 +38,16 @@ Supported options:
 
 ## Playing Over the Internet (Deploy to Render)
 
+Live showcase deployment: **[https://uno-bq3h.onrender.com](https://uno-bq3h.onrender.com)** (Render service `uno`).
+
 This repository includes `render.yaml` and a `Dockerfile` for zero-dependency cloud hosting:
 
 1. Push this repository to GitHub (private or public).
 2. Sign in to [Render](https://render.com) and click **New → Blueprint** (or **New → Web Service**).
 3. Select this repository (`uno-multiplayer-game`).
-   - With **Blueprint**, Render reads `render.yaml` automatically (`python3 -m uno_game --host 0.0.0.0 --port $PORT`, health check `/api/health`, free plan).
+   - With **Blueprint**, Render reads `render.yaml` automatically (service name `uno`, `python3 -m uno_game --host 0.0.0.0 --port $PORT`, health check `/api/health`, free plan).
    - With **Web Service**, choose **Python 3** (build command empty, start command `python3 -m uno_game --host 0.0.0.0 --port $PORT`) or **Docker** (uses `Dockerfile`).
-4. Once deployed, share the `https://*.onrender.com` URL (or the **Copy Invite Link** button inside a lobby) with friends anywhere.
+4. Once deployed, share your `https://*.onrender.com` URL (such as `https://uno-bq3h.onrender.com`) or use the **Copy Invite Link** button inside a lobby with friends anywhere.
 
 > **Notes**:
 > - Keep the service at **1 instance** because active rooms are stored in server memory.
@@ -114,7 +121,11 @@ uno_game/
     styles.css         # Responsive desktop/mobile styling (>= 360px)
     app.js             # WebSocket client, XSS-safe DOM rendering & session handling
 tests/
-  test_engine.py       # UNO rules unit tests
-  test_multiplayer.py  # Multi-client WebSocket & hidden-state isolation tests
-  test_e2e.py          # Full match, rematch, and HTTP static serving tests
+  test_engine.py              # UNO rules unit tests
+  test_multiplayer.py         # Multi-client WebSocket & hidden-state isolation tests
+  test_e2e.py                 # Full match, rematch, and HTTP static serving tests
+  test_chat.py                # Room chat validation, WebSocket broadcast & isolation tests
+  test_browser_showcase.py    # Headless browser animation, chat XSS & responsive layout tests
+  test_regression.py          # Core regression checks
+  test_regression_showcase.py # Showcase UI, animation & chat regression checks
 ```
