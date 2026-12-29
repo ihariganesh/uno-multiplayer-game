@@ -1,0 +1,10 @@
+.git/
+.venv/
+__pycache__/
+*.py[cod]
+tests/
+.pytest_cache/
+.DS_Store
+.env
+README.md
+render.yaml
