@@ -481,6 +481,19 @@ class UnoServer:
             except Exception:
                 pass
 
+    async def broadcast_room_chat(self, room: Room, chat_msg: dict[str, Any]) -> None:
+        targets = [
+            player.ws
+            for player in room.players
+            if player.connected and player.ws is not None
+        ]
+        payload = {"type": "chat", "message": dict(chat_msg)}
+        for ws in targets:
+            try:
+                await ws.send_json(payload)
+            except Exception:
+                pass
+
     async def _handle_ws(
         self,
         ws: WebSocketConnection,
@@ -697,6 +710,14 @@ class UnoServer:
                         room, player = require_attached()
                         room.play_again(player.id)
                         await self.broadcast_room_state(room)
+
+                    elif msg_type == "chat":
+                        room, player = require_attached()
+                        chat_text = msg.get("text")
+                        if not isinstance(chat_text, str):
+                            raise RoomError(INVALID_ACTION, "text must be a string")
+                        chat_msg = room.add_chat_message(player.id, chat_text)
+                        await self.broadcast_room_chat(room, chat_msg)
 
                     else:
                         raise RoomError(INVALID_ACTION, f"Unknown message type: {msg_type}")

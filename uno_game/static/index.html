@@ -4,6 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>UNO Multiplayer</title>
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'><rect width='64' height='64' rx='14' fill='%23dc2626'/><text x='50%25' y='56%25' dominant-baseline='middle' text-anchor='middle' font-family='sans-serif' font-weight='900' font-size='22' fill='%23fde047'>UNO</text></svg>">
   <link rel="stylesheet" href="/styles.css">
 </head>
 <body>
@@ -81,53 +82,92 @@
 
     <!-- 2. LOBBY VIEW -->
     <main id="view-lobby" class="view lobby-view hidden">
-      <section class="panel lobby-card" aria-labelledby="lobby-title">
-        <header class="lobby-header">
-          <div>
-            <p class="eyebrow">Game Lobby</p>
-            <h1 id="lobby-title" class="lobby-heading">Invite Friends</h1>
-          </div>
-          <span id="lobby-ws-status" class="ws-pill ws-connected">Connected</span>
-        </header>
+      <div class="lobby-layout">
+        <section class="panel lobby-card" aria-labelledby="lobby-title">
+          <header class="lobby-header">
+            <div>
+              <p class="eyebrow">Game Lobby</p>
+              <h1 id="lobby-title" class="lobby-heading">Invite Friends</h1>
+            </div>
+            <span id="lobby-ws-status" class="ws-pill ws-connected">Connected</span>
+          </header>
 
-        <div class="room-code-box">
-          <span class="room-code-label">Room Code</span>
-          <div id="lobby-room-code" class="room-code-value" aria-live="polite">------</div>
-          <div class="copy-actions">
-            <button id="btn-copy-code" type="button" class="btn btn-outline btn-sm">
-              Copy Room Code
-            </button>
-            <button id="btn-copy-invite" type="button" class="btn btn-outline btn-sm">
-              Copy Invite Link
-            </button>
+          <div class="room-code-box">
+            <span class="room-code-label">Room Code</span>
+            <div id="lobby-room-code" class="room-code-value" aria-live="polite">------</div>
+            <div class="copy-actions">
+              <button id="btn-copy-code" type="button" class="btn btn-outline btn-sm">
+                Copy Room Code
+              </button>
+              <button id="btn-copy-invite" type="button" class="btn btn-outline btn-sm">
+                Copy Invite Link
+              </button>
+            </div>
+            <p id="copy-feedback" class="copy-feedback" aria-live="polite"></p>
           </div>
-          <p id="copy-feedback" class="copy-feedback" aria-live="polite"></p>
-        </div>
 
-        <div class="lobby-players-section">
-          <div class="section-header">
-            <h2 class="section-title">Players</h2>
-            <span id="lobby-player-count" class="count-pill">0 / 10</span>
+          <div class="lobby-players-section">
+            <div class="section-header">
+              <h2 class="section-title">Players</h2>
+              <span id="lobby-player-count" class="count-pill">0 / 10</span>
+            </div>
+            <ul id="lobby-players-list" class="player-list"></ul>
           </div>
-          <ul id="lobby-players-list" class="player-list"></ul>
-        </div>
 
-        <div class="lobby-footer">
-          <p id="lobby-wait-note" class="wait-note"></p>
-          <div class="lobby-buttons">
-            <button id="btn-start-game" type="button" class="btn btn-primary btn-lg hidden">
-              Start Game
-            </button>
-            <button id="btn-lobby-leave" type="button" class="btn btn-danger-outline">
-              Leave Room
-            </button>
+          <div class="lobby-footer">
+            <p id="lobby-wait-note" class="wait-note"></p>
+            <div class="lobby-buttons">
+              <button id="btn-start-game" type="button" class="btn btn-primary btn-lg hidden">
+                Start Game
+              </button>
+              <button id="btn-lobby-leave" type="button" class="btn btn-danger-outline">
+                Leave Room
+              </button>
+            </div>
           </div>
-        </div>
-      </section>
+        </section>
+
+        <aside id="lobby-chat-panel" class="panel chat-panel" aria-label="Lobby room chat">
+          <header class="chat-header">
+            <div class="chat-header-title-wrap">
+              <h2 class="chat-title">Room Chat</h2>
+              <span id="lobby-chat-room" class="chat-room-tag">------</span>
+            </div>
+            <span id="lobby-chat-count" class="count-pill">0 msgs</span>
+          </header>
+          <div
+            id="lobby-chat-log"
+            class="chat-log"
+            role="log"
+            aria-live="polite"
+            aria-label="Room chat messages"
+          ></div>
+          <p id="lobby-chat-notice" class="chat-notice hidden" aria-live="polite"></p>
+          <form id="lobby-chat-form" class="chat-form" novalidate>
+            <input
+              id="lobby-chat-input"
+              type="text"
+              class="text-input chat-input"
+              maxlength="240"
+              placeholder="Message room..."
+              autocomplete="off"
+              aria-label="Lobby chat message"
+            >
+            <button type="submit" class="btn btn-primary btn-sm chat-send-btn">Send</button>
+          </form>
+        </aside>
+      </div>
     </main>
 
     <!-- 3. GAME TABLE VIEW -->
-    <main id="view-game" class="view game-view hidden">
+    <main
+      id="view-game"
+      class="view game-view hidden"
+      data-active-color="none"
+      data-anim-deal-count="0"
+      data-anim-draw-count="0"
+      data-anim-play-count="0"
+    >
       <!-- Top Bar -->
       <header class="game-topbar">
         <div class="topbar-left">
@@ -142,86 +182,127 @@
         </div>
       </header>
 
-      <!-- Opponents Strip -->
-      <section class="opponents-section" aria-label="Opponents">
-        <div id="opponents-strip" class="opponents-strip"></div>
-      </section>
+      <div class="game-workspace">
+        <div class="game-arena">
+          <!-- Opponents Strip -->
+          <section class="opponents-section" aria-label="Opponents">
+            <div id="opponents-strip" class="opponents-strip"></div>
+          </section>
 
-      <!-- Center Table -->
-      <section class="table-center" aria-label="Game table">
-        <div class="table-meta">
-          <div id="direction-pill" class="meta-pill direction-pill">
-            <span id="direction-icon" class="direction-icon" aria-hidden="true">↻</span>
-            <span id="direction-text">Clockwise</span>
-          </div>
-          <div id="active-color-pill" class="meta-pill active-color-pill color-none">
-            <span class="color-dot" aria-hidden="true"></span>
-            <span id="active-color-text">Active: -</span>
-          </div>
-        </div>
+          <!-- Center Table -->
+          <section id="table-center" class="table-center" data-active-color="none" aria-label="Game table">
+            <div class="table-ambient-ring" aria-hidden="true"></div>
 
-        <div class="piles-area">
-          <!-- Draw Pile -->
-          <div class="pile-slot">
-            <button id="btn-draw-pile" type="button" class="draw-pile-btn" aria-label="Draw card">
-              <span class="uno-card card-back">
-                <span class="card-oval"><span class="card-back-logo">UNO</span></span>
-              </span>
-              <span id="draw-pile-count" class="pile-count-badge">0</span>
-            </button>
-            <span class="pile-label">Draw Pile</span>
-          </div>
-
-          <!-- Discard Pile -->
-          <div class="pile-slot">
-            <div id="discard-pile-card" class="discard-pile-wrap"></div>
-            <span class="pile-label">
-              Discard (<span id="discard-pile-count">0</span>)
-            </span>
-          </div>
-        </div>
-
-        <!-- Status Banner & Collapsible Log -->
-        <div class="status-area">
-          <div id="turn-status-banner" class="turn-status-banner" aria-live="polite">
-            <strong id="turn-headline">Loading...</strong>
-            <span id="last-action-text" class="last-action-text"></span>
-          </div>
-
-          <details id="action-log-details" class="action-log-details">
-            <summary class="action-log-summary">Recent Action Log</summary>
-            <ul id="action-log-list" class="action-log-list"></ul>
-          </details>
-        </div>
-      </section>
-
-      <!-- Hand Tray -->
-      <section id="hand-tray" class="hand-tray" aria-label="Your hand">
-        <div class="hand-header">
-          <div class="hand-player-info">
-            <span id="you-name" class="you-name">You</span>
-            <span id="you-card-count" class="count-pill">0 cards</span>
-            <span id="you-uno-badge" class="badge badge-uno hidden">UNO!</span>
-          </div>
-
-          <div class="hand-controls">
-            <div id="drawn-decision-controls" class="drawn-decision-controls hidden">
-              <button id="btn-play-drawn" type="button" class="btn btn-primary btn-sm">
-                Play Drawn Card
-              </button>
-              <button id="btn-pass-turn" type="button" class="btn btn-secondary btn-sm">
-                Pass Turn
-              </button>
+            <div class="table-meta">
+              <div id="direction-pill" class="meta-pill direction-pill">
+                <span id="direction-icon" class="direction-icon" aria-hidden="true">↻</span>
+                <span id="direction-text">Clockwise</span>
+              </div>
+              <div id="active-color-pill" class="meta-pill active-color-pill color-none">
+                <span class="color-dot" aria-hidden="true"></span>
+                <span id="active-color-text">Active: -</span>
+              </div>
             </div>
 
-            <button id="btn-call-uno" type="button" class="btn btn-uno" disabled>
-              UNO!
-            </button>
-          </div>
+            <div class="table-callout-slot">
+              <div id="table-callout" class="table-callout" aria-live="polite"></div>
+            </div>
+
+            <div class="piles-area">
+              <!-- Draw Pile -->
+              <div class="pile-slot">
+                <button id="btn-draw-pile" type="button" class="draw-pile-btn" aria-label="Draw card">
+                  <span class="uno-card card-back">
+                    <span class="card-oval"><span class="card-back-logo">UNO</span></span>
+                  </span>
+                  <span id="draw-pile-count" class="pile-count-badge">0</span>
+                </button>
+                <span class="pile-label">Draw Pile</span>
+              </div>
+
+              <!-- Discard Pile -->
+              <div class="pile-slot">
+                <div id="discard-pile-card" class="discard-pile-wrap"></div>
+                <span class="pile-label">
+                  Discard (<span id="discard-pile-count">0</span>)
+                </span>
+              </div>
+            </div>
+
+            <!-- Status Banner & Collapsible Log -->
+            <div class="status-area">
+              <div id="turn-status-banner" class="turn-status-banner" aria-live="polite">
+                <strong id="turn-headline">Loading...</strong>
+                <span id="last-action-text" class="last-action-text"></span>
+              </div>
+
+              <details id="action-log-details" class="action-log-details">
+                <summary class="action-log-summary">Recent Action Log</summary>
+                <ul id="action-log-list" class="action-log-list"></ul>
+              </details>
+            </div>
+          </section>
+
+          <!-- Hand Tray -->
+          <section id="hand-tray" class="hand-tray" aria-label="Your hand">
+            <div class="hand-header">
+              <div class="hand-player-info">
+                <span id="you-name" class="you-name">You</span>
+                <span id="you-card-count" class="count-pill">0 cards</span>
+                <span id="you-uno-badge" class="badge badge-uno hidden">UNO!</span>
+              </div>
+
+              <div class="hand-controls">
+                <div id="drawn-decision-controls" class="drawn-decision-controls hidden">
+                  <button id="btn-play-drawn" type="button" class="btn btn-primary btn-sm">
+                    Play Drawn Card
+                  </button>
+                  <button id="btn-pass-turn" type="button" class="btn btn-secondary btn-sm">
+                    Pass Turn
+                  </button>
+                </div>
+
+                <button id="btn-call-uno" type="button" class="btn btn-uno" disabled>
+                  UNO!
+                </button>
+              </div>
+            </div>
+
+            <div id="hand-cards" class="hand-cards" role="list"></div>
+          </section>
         </div>
 
-        <div id="hand-cards" class="hand-cards" role="list"></div>
-      </section>
+        <!-- Docked Game Chat Panel -->
+        <aside id="game-chat-panel" class="panel chat-panel game-chat-panel" aria-label="Game room chat">
+          <header class="chat-header">
+            <div class="chat-header-title-wrap">
+              <h2 class="chat-title">Room Chat</h2>
+              <span id="game-chat-room" class="chat-room-tag">------</span>
+            </div>
+            <span id="game-chat-count" class="count-pill">0 msgs</span>
+          </header>
+          <div
+            id="game-chat-log"
+            class="chat-log"
+            role="log"
+            aria-live="polite"
+            aria-label="Room chat messages"
+          ></div>
+          <p id="game-chat-notice" class="chat-notice hidden" aria-live="polite"></p>
+          <form id="game-chat-form" class="chat-form" novalidate>
+            <input
+              id="game-chat-input"
+              type="text"
+              class="text-input chat-input"
+              maxlength="240"
+              placeholder="Message room..."
+              autocomplete="off"
+              aria-label="Game chat message"
+            >
+            <button type="submit" class="btn btn-primary btn-sm chat-send-btn">Send</button>
+          </form>
+        </aside>
+      </div>
     </main>
 
     <!-- WILD COLOR PICKER MODAL -->

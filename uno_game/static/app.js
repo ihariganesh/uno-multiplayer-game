@@ -4,6 +4,8 @@
   const SESSION_KEY = "uno_session_v1";
   const HEARTBEAT_MS = 20000;
   const MAX_RECONNECT_DELAY_MS = 10000;
+  const MAX_CHAT_TEXT_LENGTH = 240;
+  const MAX_CHAT_HISTORY = 50;
 
   // === DOM References ===
   const els = {
@@ -34,10 +36,20 @@
     btnStartGame: document.getElementById("btn-start-game"),
     btnLobbyLeave: document.getElementById("btn-lobby-leave"),
 
+    lobbyChatRoom: document.getElementById("lobby-chat-room"),
+    lobbyChatCount: document.getElementById("lobby-chat-count"),
+    lobbyChatLog: document.getElementById("lobby-chat-log"),
+    lobbyChatNotice: document.getElementById("lobby-chat-notice"),
+    lobbyChatForm: document.getElementById("lobby-chat-form"),
+    lobbyChatInput: document.getElementById("lobby-chat-input"),
+
     gameRoomCode: document.getElementById("game-room-code"),
     gameWsStatus: document.getElementById("game-ws-status"),
     btnGameLeave: document.getElementById("btn-game-leave"),
     opponentsStrip: document.getElementById("opponents-strip"),
+    tableCenter: document.getElementById("table-center"),
+    tableCallout: document.getElementById("table-callout"),
+    directionPill: document.getElementById("direction-pill"),
     directionIcon: document.getElementById("direction-icon"),
     directionText: document.getElementById("direction-text"),
     activeColorPill: document.getElementById("active-color-pill"),
@@ -50,6 +62,13 @@
     turnHeadline: document.getElementById("turn-headline"),
     lastActionText: document.getElementById("last-action-text"),
     actionLogList: document.getElementById("action-log-list"),
+
+    gameChatRoom: document.getElementById("game-chat-room"),
+    gameChatCount: document.getElementById("game-chat-count"),
+    gameChatLog: document.getElementById("game-chat-log"),
+    gameChatNotice: document.getElementById("game-chat-notice"),
+    gameChatForm: document.getElementById("game-chat-form"),
+    gameChatInput: document.getElementById("game-chat-input"),
 
     youName: document.getElementById("you-name"),
     youCardCount: document.getElementById("you-card-count"),
@@ -79,6 +98,7 @@
   let reconnectTimer = null;
   let bannerTimer = null;
   let copyTimer = null;
+  let chatNoticeTimers = { lobby: null, game: null };
   let reconnectAttempt = 0;
 
   let currentState = null;
@@ -87,6 +107,87 @@
   let wildPickerMode = null; // "play_card" | "choose_initial_color" | null
   let isAutoReconnecting = false;
   let isLeaving = false;
+
+  // === Animation & Chat State ===
+  let animTracker = createEmptyAnimTracker(null);
+  let lastHandSignature = null;
+
+  const chatState = {
+    roomCode: null,
+    messagesById: new Map(),
+    orderedMessages: []
+  };
+
+  function createEmptyAnimTracker(roomCode = null) {
+    return {
+      roomCode,
+      status: null,
+      topCardId: null,
+      discardCount: 0,
+      drawCount: 0,
+      handIds: [],
+      oppCounts: {},
+      lastAction: "",
+      currentTurnPlayerId: null,
+      direction: 1,
+      activeColor: null,
+      matchCount: 0,
+      seqCounters: { deal: 0, draw: 0, play: 0 },
+      animTimers: {}
+    };
+  }
+
+  function clearAllAnimTimers(tracker) {
+    if (!tracker || !tracker.animTimers) return;
+    for (const key of Object.keys(tracker.animTimers)) {
+      if (tracker.animTimers[key]) {
+        clearTimeout(tracker.animTimers[key]);
+        delete tracker.animTimers[key];
+      }
+    }
+  }
+
+  function scheduleChannelTimer(channel, fn, delayMs) {
+    if (animTracker.animTimers[channel]) {
+      clearTimeout(animTracker.animTimers[channel]);
+      delete animTracker.animTimers[channel];
+    }
+    animTracker.animTimers[channel] = setTimeout(() => {
+      delete animTracker.animTimers[channel];
+      fn();
+    }, delayMs);
+  }
+
+  function resetAnimState(nextRoomCode = null) {
+    clearAllAnimTimers(animTracker);
+    animTracker = createEmptyAnimTracker(nextRoomCode);
+    lastHandSignature = null;
+
+    els.viewGame.removeAttribute("data-last-anim");
+    els.viewGame.setAttribute("data-anim-deal-count", "0");
+    els.viewGame.setAttribute("data-anim-draw-count", "0");
+    els.viewGame.setAttribute("data-anim-play-count", "0");
+    els.viewGame.setAttribute("data-active-color", "none");
+    if (els.tableCenter) {
+      els.tableCenter.setAttribute("data-active-color", "none");
+      els.tableCenter.classList.remove("anim-color-flash");
+    }
+    if (els.tableCallout) {
+      els.tableCallout.classList.remove("is-visible");
+      els.tableCallout.textContent = "";
+    }
+    els.handCards.classList.remove("anim-deal");
+    els.btnDrawPile.classList.remove("anim-draw-pile");
+    els.discardPileCard.classList.remove("anim-discard-land");
+    if (els.directionPill) {
+      els.directionPill.classList.remove("anim-dir-flip", "is-ccw");
+    }
+    els.discardPileCard.textContent = "";
+    els.handCards.textContent = "";
+    for (const node of document.querySelectorAll(".flying-card-overlay")) {
+      node.remove();
+    }
+  }
 
   // === Session Storage Helpers ===
   function loadSession() {
@@ -336,6 +437,215 @@
     }
   }
 
+  // === Room Text Chat Helpers ===
+  function formatChatTime(timestamp) {
+    if (typeof timestamp !== "number" || !Number.isFinite(timestamp)) {
+      return "";
+    }
+    const d = new Date(timestamp);
+    if (Number.isNaN(d.getTime())) {
+      return "";
+    }
+    const hh = String(d.getHours()).padStart(2, "0");
+    const mm = String(d.getMinutes()).padStart(2, "0");
+    return `${hh}:${mm}`;
+  }
+
+  function clearChatNotice(panelKey) {
+    const noticeEl = panelKey === "lobby" ? els.lobbyChatNotice : els.gameChatNotice;
+    if (chatNoticeTimers[panelKey]) {
+      clearTimeout(chatNoticeTimers[panelKey]);
+      chatNoticeTimers[panelKey] = null;
+    }
+    if (noticeEl) {
+      noticeEl.classList.add("hidden");
+      noticeEl.textContent = "";
+    }
+  }
+
+  function showChatNotice(panelKey, message) {
+    const noticeEl = panelKey === "lobby" ? els.lobbyChatNotice : els.gameChatNotice;
+    if (!noticeEl) return;
+    if (chatNoticeTimers[panelKey]) {
+      clearTimeout(chatNoticeTimers[panelKey]);
+      chatNoticeTimers[panelKey] = null;
+    }
+    noticeEl.textContent = message;
+    noticeEl.classList.remove("hidden");
+    chatNoticeTimers[panelKey] = setTimeout(() => {
+      clearChatNotice(panelKey);
+    }, 3500);
+  }
+
+  function clearChatState(nextRoomCode = null) {
+    chatState.roomCode = nextRoomCode;
+    chatState.messagesById.clear();
+    chatState.orderedMessages = [];
+    clearChatNotice("lobby");
+    clearChatNotice("game");
+    if (els.lobbyChatInput) els.lobbyChatInput.value = "";
+    if (els.gameChatInput) els.gameChatInput.value = "";
+    renderChatPanels({ forceScroll: false });
+  }
+
+  function upsertChatMessages(messages, options = {}) {
+    const { forceScroll = false } = options;
+    if (!Array.isArray(messages) || messages.length === 0) {
+      return;
+    }
+
+    let changed = false;
+    for (const msg of messages) {
+      if (!msg || typeof msg !== "object" || typeof msg.id !== "string" || !msg.id) {
+        continue;
+      }
+      const existing = chatState.messagesById.get(msg.id);
+      if (
+        !existing ||
+        existing.seq !== msg.seq ||
+        existing.text !== msg.text ||
+        existing.sender_name !== msg.sender_name
+      ) {
+        chatState.messagesById.set(msg.id, msg);
+        changed = true;
+      }
+    }
+
+    if (!changed) return;
+
+    const sorted = Array.from(chatState.messagesById.values()).sort((a, b) => {
+      const seqA = typeof a.seq === "number" ? a.seq : 0;
+      const seqB = typeof b.seq === "number" ? b.seq : 0;
+      if (seqA !== seqB) return seqA - seqB;
+      const tsA = typeof a.timestamp === "number" ? a.timestamp : 0;
+      const tsB = typeof b.timestamp === "number" ? b.timestamp : 0;
+      return tsA - tsB;
+    });
+
+    if (sorted.length > MAX_CHAT_HISTORY) {
+      const trimmed = sorted.slice(-MAX_CHAT_HISTORY);
+      chatState.messagesById.clear();
+      for (const item of trimmed) {
+        chatState.messagesById.set(item.id, item);
+      }
+      chatState.orderedMessages = trimmed;
+    } else {
+      chatState.orderedMessages = sorted;
+    }
+
+    renderChatPanels({ forceScroll });
+  }
+
+  function renderSingleChatLog(logEl, countEl, roomTagEl, forceScroll) {
+    if (!logEl) return;
+    const distanceFromBottom = logEl.scrollHeight - logEl.scrollTop - logEl.clientHeight;
+    const shouldStickToBottom = forceScroll || distanceFromBottom < 48;
+
+    const messages = chatState.orderedMessages;
+    const selfId = currentState && currentState.you ? currentState.you.id : null;
+    const countLabel = `${messages.length} ${messages.length === 1 ? "msg" : "msgs"}`;
+    if (countEl) countEl.textContent = countLabel;
+    if (roomTagEl) {
+      roomTagEl.textContent = chatState.roomCode || (currentState && currentState.room_code) || "------";
+    }
+
+    logEl.textContent = "";
+    if (messages.length === 0) {
+      const empty = document.createElement("p");
+      empty.className = "chat-empty";
+      empty.textContent = "No messages yet. Say hello!";
+      logEl.appendChild(empty);
+      return;
+    }
+
+    for (const msg of messages) {
+      const isSelf = Boolean(selfId && msg.player_id === selfId);
+
+      const item = document.createElement("div");
+      item.className = isSelf ? "chat-item is-self" : "chat-item";
+
+      const meta = document.createElement("div");
+      meta.className = "chat-meta";
+
+      const senderWrap = document.createElement("span");
+      senderWrap.className = "chat-sender-wrap";
+
+      const sender = document.createElement("span");
+      sender.className = "chat-sender";
+      sender.textContent = typeof msg.sender_name === "string" && msg.sender_name
+        ? msg.sender_name
+        : "Player";
+      senderWrap.appendChild(sender);
+
+      if (isSelf) {
+        const youTag = document.createElement("span");
+        youTag.className = "chat-you-tag";
+        youTag.textContent = "You";
+        senderWrap.appendChild(youTag);
+      }
+
+      const time = document.createElement("span");
+      time.className = "chat-time";
+      time.textContent = formatChatTime(msg.timestamp);
+
+      meta.appendChild(senderWrap);
+      meta.appendChild(time);
+
+      const textEl = document.createElement("p");
+      textEl.className = "chat-text";
+      textEl.textContent = typeof msg.text === "string" ? msg.text : "";
+
+      item.appendChild(meta);
+      item.appendChild(textEl);
+      logEl.appendChild(item);
+    }
+
+    if (shouldStickToBottom) {
+      logEl.scrollTop = logEl.scrollHeight;
+    }
+  }
+
+  function renderChatPanels(options = {}) {
+    const { forceScroll = false } = options;
+    renderSingleChatLog(els.lobbyChatLog, els.lobbyChatCount, els.lobbyChatRoom, forceScroll);
+    renderSingleChatLog(els.gameChatLog, els.gameChatCount, els.gameChatRoom, forceScroll);
+  }
+
+  function handleChatSubmit(event, panelKey, inputEl) {
+    event.preventDefault();
+    if (!inputEl) return;
+
+    const raw = inputEl.value;
+    const trimmed = raw.trim();
+
+    if (!trimmed) {
+      showChatNotice(panelKey, "Enter a message to send.");
+      inputEl.focus();
+      return;
+    }
+
+    if (trimmed.length > MAX_CHAT_TEXT_LENGTH) {
+      showChatNotice(
+        panelKey,
+        `Chat message must be ${MAX_CHAT_TEXT_LENGTH} characters or fewer.`
+      );
+      inputEl.focus();
+      return;
+    }
+
+    const sent = sendMessage({ type: "chat", text: trimmed });
+    if (!sent) {
+      // Keep the player's typed message intact when disconnected
+      showChatNotice(panelKey, "Not connected — reconnect before sending chat.");
+      showBanner("Disconnected from room — reconnect before sending chat.", "error");
+      return;
+    }
+
+    clearChatNotice(panelKey);
+    hideBanner();
+    inputEl.value = "";
+  }
+
   // === Server Message Handling ===
   function handleServerMessage(msg) {
     switch (msg.type) {
@@ -356,8 +666,26 @@
         isAutoReconnecting = false;
         els.reconnectNotice.classList.add("hidden");
         if (msg.state && typeof msg.state === "object") {
+          const nextRoomCode = msg.state.room_code || null;
+          if (nextRoomCode !== chatState.roomCode) {
+            clearChatState(nextRoomCode);
+          }
           currentState = msg.state;
+          if (Array.isArray(msg.state.chat_messages)) {
+            upsertChatMessages(msg.state.chat_messages, { forceScroll: false });
+          } else {
+            renderChatPanels({ forceScroll: false });
+          }
           renderApp();
+        }
+        break;
+      }
+
+      case "chat": {
+        if (msg.message && typeof msg.message === "object") {
+          const selfId = currentState && currentState.you ? currentState.you.id : null;
+          const isSelf = Boolean(selfId && msg.message.player_id === selfId);
+          upsertChatMessages([msg.message], { forceScroll: isSelf });
         }
         break;
       }
@@ -406,6 +734,9 @@
     pendingWildCardId = null;
     wildPickerMode = null;
     currentState = null;
+
+    resetAnimState(null);
+    clearChatState(null);
 
     els.reconnectNotice.classList.add("hidden");
     closeWildModal();
@@ -463,6 +794,9 @@
 
     const colorClass = `card-${card.color}`;
     el.className = `uno-card ${colorClass}`;
+    if (card.id) {
+      el.dataset.cardId = card.id;
+    }
     if (interactive) {
       el.classList.add("hand-card-btn");
     }
@@ -521,12 +855,147 @@
     return el;
   }
 
+  function createMiniCardBackElement() {
+    const el = document.createElement("div");
+    el.className = "uno-card card-back";
+    const oval = document.createElement("span");
+    oval.className = "card-oval";
+    const logo = document.createElement("span");
+    logo.className = "card-back-logo";
+    logo.textContent = "UNO";
+    oval.appendChild(logo);
+    el.appendChild(oval);
+    return el;
+  }
+
+  // === Animation Geometry & Helpers ===
+  function safeGetRect(el) {
+    if (!el || typeof el.getBoundingClientRect !== "function") return null;
+    try {
+      const rect = el.getBoundingClientRect();
+      if (!rect || rect.width <= 0 || rect.height <= 0) return null;
+      return rect;
+    } catch (_err) {
+      return null;
+    }
+  }
+
+  function findChildByDatasetAttr(container, attrName, attrVal) {
+    if (!container || !attrVal) return null;
+    const children = container.children;
+    for (let i = 0; i < children.length; i += 1) {
+      const child = children[i];
+      if (child && child.dataset && child.dataset[attrName] === attrVal) {
+        return child;
+      }
+    }
+    return null;
+  }
+
+  function spawnFlyingCard(card, fromRect, toRect, animClass, durationMs = 420) {
+    if (!fromRect || !toRect) return;
+    if (fromRect.width <= 0 || fromRect.height <= 0 || toRect.width <= 0 || toRect.height <= 0) {
+      return;
+    }
+
+    const overlay = card ? createCardElement(card) : createMiniCardBackElement();
+    overlay.classList.add("flying-card-overlay", animClass);
+    overlay.setAttribute("aria-hidden", "true");
+
+    const cardWidth = Math.min(82, Math.max(48, fromRect.width));
+    const cardHeight = Math.round(cardWidth * 1.46);
+
+    const fromCenterX = fromRect.left + fromRect.width / 2;
+    const fromCenterY = fromRect.top + fromRect.height / 2;
+    const toCenterX = toRect.left + toRect.width / 2;
+    const toCenterY = toRect.top + toRect.height / 2;
+
+    const dx = Math.round(toCenterX - fromCenterX);
+    const dy = Math.round(toCenterY - fromCenterY);
+
+    overlay.style.left = `${Math.round(fromCenterX - cardWidth / 2)}px`;
+    overlay.style.top = `${Math.round(fromCenterY - cardHeight / 2)}px`;
+    overlay.style.width = `${cardWidth}px`;
+    overlay.style.height = `${cardHeight}px`;
+    overlay.style.setProperty("--fly-dx", `${dx}px`);
+    overlay.style.setProperty("--fly-dy", `${dy}px`);
+
+    document.body.appendChild(overlay);
+
+    let cleaned = false;
+    const cleanup = () => {
+      if (cleaned) return;
+      cleaned = true;
+      overlay.remove();
+    };
+
+    const reducedMotion =
+      typeof window.matchMedia === "function" &&
+      window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    const effectiveDuration = reducedMotion ? 1 : durationMs;
+
+    if (typeof overlay.animate === "function") {
+      try {
+        const anim = overlay.animate(
+          [
+            { transform: "translate3d(0, 0, 0) scale(0.95)", opacity: 0.96 },
+            { transform: `translate3d(${dx}px, ${dy}px, 0) scale(0.96)`, opacity: 0.25 }
+          ],
+          {
+            duration: effectiveDuration,
+            easing: "cubic-bezier(0.22, 1, 0.36, 1)",
+            fill: "forwards"
+          }
+        );
+        anim.onfinish = cleanup;
+        anim.oncancel = cleanup;
+      } catch (_err) {
+        // CSS fallback animation still handles motion
+      }
+    }
+
+    setTimeout(cleanup, effectiveDuration + 80);
+  }
+
+  function triggerTableCallout(text) {
+    if (!text || !els.tableCallout) return;
+    els.tableCallout.textContent = text;
+    els.tableCallout.classList.add("is-visible");
+    scheduleChannelTimer(
+      "callout",
+      () => {
+        if (els.tableCallout) {
+          els.tableCallout.classList.remove("is-visible");
+        }
+      },
+      1400
+    );
+  }
+
+  function scrollChatLogToBottom(logEl) {
+    if (!logEl) return;
+    logEl.scrollTop = logEl.scrollHeight;
+    if (typeof window.requestAnimationFrame === "function") {
+      window.requestAnimationFrame(() => {
+        logEl.scrollTop = logEl.scrollHeight;
+      });
+    }
+  }
+
   // === View Rendering ===
   function showOnlyView(viewEl) {
+    const wasHidden = viewEl.classList.contains("hidden");
     els.viewLanding.classList.add("hidden");
     els.viewLobby.classList.add("hidden");
     els.viewGame.classList.add("hidden");
     viewEl.classList.remove("hidden");
+    if (wasHidden) {
+      if (viewEl === els.viewGame) {
+        scrollChatLogToBottom(els.gameChatLog);
+      } else if (viewEl === els.viewLobby) {
+        scrollChatLogToBottom(els.lobbyChatLog);
+      }
+    }
   }
 
   function renderApp() {
@@ -536,6 +1005,10 @@
     }
 
     if (currentState.status === "lobby") {
+      if (animTracker.roomCode !== currentState.room_code || animTracker.status !== "lobby") {
+        resetAnimState(currentState.room_code);
+        animTracker.status = "lobby";
+      }
       closeWildModal();
       els.modalGameover.classList.add("hidden");
       showOnlyView(els.viewLobby);
@@ -548,6 +1021,9 @@
 
   function renderLobby(state) {
     els.lobbyRoomCode.textContent = state.room_code;
+    if (els.lobbyChatRoom) {
+      els.lobbyChatRoom.textContent = state.room_code;
+    }
     const players = Array.isArray(state.players) ? state.players : [];
     els.lobbyPlayerCount.textContent = `${players.length} / 10`;
 
@@ -606,15 +1082,19 @@
   }
 
   function renderGame(state) {
+    if (animTracker.roomCode !== state.room_code) {
+      resetAnimState(state.room_code);
+    }
+
+    const prev = animTracker;
     const you = state.you || {};
     const players = Array.isArray(state.players) ? state.players : [];
+    const hand = Array.isArray(you.hand) ? you.hand : [];
     const isPlaying = state.status === "playing";
     const isYourTurn = isPlaying && state.current_turn_player_id === you.id;
     const playableIds = new Set(Array.isArray(you.playable_card_ids) ? you.playable_card_ids : []);
 
-    els.gameRoomCode.textContent = state.room_code;
-
-    // 1. Opponents strip (players excluding `you`, preserving seat order starting after `you`)
+    // Order opponents clockwise starting after `you`
     const youIndex = players.findIndex((p) => p.id === you.id);
     const orderedOpponents = [];
     if (youIndex >= 0) {
@@ -627,27 +1107,141 @@
       }
     }
 
+    // === State Diff Detection (BEFORE clearing hand / opponents DOM) ===
+    const prevHandSet = new Set(prev.handIds);
+    const currHandSet = new Set(hand.map((c) => c.id));
+    const topCardId = state.top_card ? state.top_card.id : null;
+
+    const isRematch =
+      isPlaying &&
+      (prev.status === "finished" ||
+        (state.discard_pile_count === 1 &&
+          prev.discardCount > 1 &&
+          typeof state.last_action === "string" &&
+          state.last_action.startsWith("Game started") &&
+          state.last_action !== prev.lastAction));
+
+    const isDeal = isPlaying && (prev.status !== "playing" || isRematch);
+
+    const drawnSelfIds =
+      !isDeal && prev.status === "playing" && isPlaying
+        ? hand.filter((c) => !prevHandSet.has(c.id)).map((c) => c.id)
+        : [];
+    const drawingOppIds =
+      !isDeal && prev.status === "playing" && isPlaying
+        ? orderedOpponents
+            .filter(
+              (opp) =>
+                prev.oppCounts[opp.id] !== undefined && opp.card_count > prev.oppCounts[opp.id]
+            )
+            .map((opp) => opp.id)
+        : [];
+    const isDraw = drawnSelfIds.length > 0 || drawingOppIds.length > 0;
+
+    const isPlay =
+      !isDeal &&
+      prev.status === "playing" &&
+      (isPlaying || state.status === "finished") &&
+      (state.discard_pile_count > prev.discardCount ||
+        (Boolean(topCardId) && topCardId !== prev.topCardId));
+
+    // Capture source rectangle BEFORE clearing #hand-cards or #opponents-strip
+    let playSourceRect = null;
+    if (isPlay) {
+      const removedSelfIds = prev.handIds.filter((id) => !currHandSet.has(id));
+      if (removedSelfIds.length > 0) {
+        const cardBtn = findChildByDatasetAttr(els.handCards, "cardId", removedSelfIds[0]);
+        playSourceRect = safeGetRect(cardBtn) || safeGetRect(els.handCards);
+      } else {
+        const decreasedOpp = orderedOpponents.find(
+          (opp) => prev.oppCounts[opp.id] !== undefined && opp.card_count < prev.oppCounts[opp.id]
+        );
+        const actingOppId = decreasedOpp ? decreasedOpp.id : prev.currentTurnPlayerId;
+        const oppEl = findChildByDatasetAttr(els.opponentsStrip, "playerId", actingOppId);
+        playSourceRect = safeGetRect(oppEl) || safeGetRect(els.opponentsStrip);
+      }
+    }
+
+    const drawSourceRect = isDraw ? safeGetRect(els.btnDrawPile) : null;
+
+    // === Header & Active Color Halo ===
+    els.gameRoomCode.textContent = state.room_code;
+    if (els.gameChatRoom) {
+      els.gameChatRoom.textContent = state.room_code;
+    }
+
+    const colorAttr = state.active_color || "none";
+    els.viewGame.setAttribute("data-active-color", colorAttr);
+    if (els.tableCenter) {
+      els.tableCenter.setAttribute("data-active-color", colorAttr);
+    }
+
+    // === 1. Opponents Strip ===
+    const prevOppAnimMap = new Map();
+    for (const child of els.opponentsStrip.children) {
+      if (child.dataset && child.dataset.playerId) {
+        prevOppAnimMap.set(child.dataset.playerId, {
+          deal: child.classList.contains("anim-opp-deal"),
+          draw: child.classList.contains("anim-opp-draw")
+        });
+      }
+    }
+
     els.opponentsStrip.textContent = "";
+    const drawingOppSet = new Set(drawingOppIds);
     for (const opp of orderedOpponents) {
       const card = document.createElement("div");
       card.className = "opponent-card";
-      if (isPlaying && state.current_turn_player_id === opp.id) {
+      card.dataset.playerId = opp.id;
+
+      const isOppTurn = isPlaying && state.current_turn_player_id === opp.id;
+      if (isOppTurn) {
         card.classList.add("is-turn");
       }
       if (!opp.connected) {
         card.classList.add("is-offline");
       }
 
+      if (isDeal) {
+        card.classList.add("anim-opp-deal");
+      } else if (drawingOppSet.has(opp.id)) {
+        card.classList.add("anim-opp-draw");
+      } else {
+        const preserved = prevOppAnimMap.get(opp.id);
+        if (preserved) {
+          if (preserved.deal) card.classList.add("anim-opp-deal");
+          if (preserved.draw) card.classList.add("anim-opp-draw");
+        }
+      }
+
       const topRow = document.createElement("div");
       topRow.className = "opponent-top";
+
+      const identity = document.createElement("div");
+      identity.className = "opponent-identity";
+
+      const avatar = document.createElement("span");
+      avatar.className = "opponent-avatar";
+      avatar.setAttribute("aria-hidden", "true");
+      avatar.textContent = (opp.name || "?").trim().charAt(0).toUpperCase() || "?";
 
       const nameEl = document.createElement("span");
       nameEl.className = "opponent-name";
       nameEl.textContent = opp.name;
-      topRow.appendChild(nameEl);
+
+      identity.appendChild(avatar);
+      identity.appendChild(nameEl);
+      topRow.appendChild(identity);
 
       const badgesEl = document.createElement("div");
       badgesEl.className = "opponent-badges";
+
+      if (isOppTurn) {
+        const turnBadge = document.createElement("span");
+        turnBadge.className = "opponent-turn-badge";
+        turnBadge.textContent = "TURN";
+        badgesEl.appendChild(turnBadge);
+      }
 
       if (opp.called_uno && opp.card_count === 1) {
         const unoBadge = document.createElement("span");
@@ -669,18 +1263,21 @@
       const metaRow = document.createElement("div");
       metaRow.className = "opponent-meta";
 
-      const countSpan = document.createElement("span");
-      countSpan.textContent = `${opp.card_count} ${opp.card_count === 1 ? "card" : "cards"}`;
-      metaRow.appendChild(countSpan);
-
-      if (isPlaying && state.current_turn_player_id === opp.id) {
-        const turnTag = document.createElement("span");
-        turnTag.textContent = "Turn";
-        turnTag.style.color = "#fde047";
-        turnTag.style.fontWeight = "700";
-        metaRow.appendChild(turnTag);
+      const fan = document.createElement("div");
+      fan.className = "opponent-card-fan";
+      fan.setAttribute("aria-hidden", "true");
+      const fanCount = Math.min(5, Math.max(0, Number(opp.card_count) || 0));
+      for (let i = 0; i < fanCount; i += 1) {
+        const chip = document.createElement("span");
+        chip.className = "mini-card-back";
+        fan.appendChild(chip);
       }
 
+      const countSpan = document.createElement("span");
+      countSpan.textContent = `${opp.card_count} ${opp.card_count === 1 ? "card" : "cards"}`;
+
+      metaRow.appendChild(fan);
+      metaRow.appendChild(countSpan);
       card.appendChild(metaRow);
 
       if (isPlaying && opp.uno_vulnerable) {
@@ -697,10 +1294,13 @@
       els.opponentsStrip.appendChild(card);
     }
 
-    // 2. Center Table Meta (Direction & Active Color)
+    // === 2. Center Table Meta (Direction & Active Color) ===
     const isClockwise = state.direction !== -1;
     els.directionIcon.textContent = isClockwise ? "↻" : "↺";
     els.directionText.textContent = isClockwise ? "Clockwise" : "Counter-Clockwise";
+    if (els.directionPill) {
+      els.directionPill.classList.toggle("is-ccw", !isClockwise);
+    }
 
     const activeColor = state.active_color;
     els.activeColorPill.classList.remove(
@@ -718,19 +1318,34 @@
       els.activeColorText.textContent = "Color: Choosing...";
     }
 
-    // 3. Draw & Discard Piles
+    // === 3. Draw & Discard Piles ===
     els.drawPileCount.textContent = String(state.draw_pile_count ?? 0);
     const canDraw = isYourTurn && state.turn_phase === "play";
     els.btnDrawPile.disabled = !canDraw;
     els.btnDrawPile.title = canDraw ? "Draw 1 card" : "Draw pile";
 
     els.discardPileCount.textContent = String(state.discard_pile_count ?? 0);
-    els.discardPileCard.textContent = "";
-    if (state.top_card) {
-      els.discardPileCard.appendChild(createCardElement(state.top_card));
+    const existingDiscardCard = els.discardPileCard.firstElementChild;
+    const discardNeedsReplace =
+      isDeal ||
+      !state.top_card ||
+      !existingDiscardCard ||
+      existingDiscardCard.dataset.cardId !== state.top_card.id;
+
+    if (discardNeedsReplace) {
+      els.discardPileCard.textContent = "";
+      if (state.top_card) {
+        const discardEl = createCardElement(state.top_card);
+        if (isDeal) {
+          discardEl.classList.add("anim-initial-flip");
+        } else if (isPlay) {
+          discardEl.classList.add("anim-card-land");
+        }
+        els.discardPileCard.appendChild(discardEl);
+      }
     }
 
-    // 4. Turn Status Banner & Action Log
+    // === 4. Turn Status Banner & Action Log ===
     els.turnStatusBanner.classList.toggle("is-your-turn", isYourTurn);
     const currentPlayer = players.find((p) => p.id === state.current_turn_player_id);
     const currentName = currentPlayer ? currentPlayer.name : "opponent";
@@ -764,8 +1379,7 @@
       els.actionLogList.appendChild(li);
     }
 
-    // 5. Hand Tray
-    const hand = Array.isArray(you.hand) ? you.hand : [];
+    // === 5. Hand Tray ===
     els.youName.textContent = you.name || "You";
     els.youCardCount.textContent = `${hand.length} ${hand.length === 1 ? "card" : "cards"}`;
     els.youUnoBadge.classList.toggle("hidden", !(you.called_uno && hand.length <= 2));
@@ -783,31 +1397,224 @@
         hand.length === 1);
     els.btnCallUno.disabled = !canCallUno;
 
-    els.handCards.textContent = "";
-    for (const card of hand) {
-      const isCardPlayable = isYourTurn && playableIds.has(card.id);
-      const isDrawnCard = showDrawnControls && card.id === you.drawn_card_id;
-      const shouldDim = !isCardPlayable;
+    const handSignature = JSON.stringify({
+      isYourTurn,
+      turnPhase: state.turn_phase,
+      drawnCardId: you.drawn_card_id || null,
+      cards: hand.map((c) => [c.id, playableIds.has(c.id)])
+    });
 
-      const cardEl = createCardElement(card, {
-        interactive: true,
-        playable: isCardPlayable,
-        dimmed: shouldDim,
-        isDrawn: isDrawnCard
-      });
-      cardEl.setAttribute("role", "listitem");
-      cardEl.disabled = !isCardPlayable;
+    const drawnSelfSet = new Set(drawnSelfIds);
+    if (isDeal || handSignature !== lastHandSignature) {
+      lastHandSignature = handSignature;
 
-      if (isCardPlayable) {
-        cardEl.addEventListener("click", () => {
-          handleCardClick(card);
-        });
+      // Preserve active card draw classes for cards not newly rebuilt without cause
+      const existingDrawClasses = new Set();
+      for (const child of els.handCards.children) {
+        if (child.dataset && child.dataset.cardId && child.classList.contains("anim-card-draw")) {
+          existingDrawClasses.add(child.dataset.cardId);
+        }
       }
 
-      els.handCards.appendChild(cardEl);
+      els.handCards.textContent = "";
+      hand.forEach((card, idx) => {
+        const isCardPlayable = isYourTurn && playableIds.has(card.id);
+        const isDrawnCard = showDrawnControls && card.id === you.drawn_card_id;
+        const shouldDim = !isCardPlayable;
+
+        const cardEl = createCardElement(card, {
+          interactive: true,
+          playable: isCardPlayable,
+          dimmed: shouldDim,
+          isDrawn: isDrawnCard
+        });
+        cardEl.setAttribute("role", "listitem");
+        cardEl.disabled = !isCardPlayable;
+
+        if (isDeal) {
+          cardEl.classList.add("anim-card-deal");
+          cardEl.style.setProperty("--deal-index", String(idx));
+        } else if (drawnSelfSet.has(card.id) || existingDrawClasses.has(card.id)) {
+          cardEl.classList.add("anim-card-draw");
+        }
+
+        if (isCardPlayable) {
+          cardEl.addEventListener("click", () => {
+            handleCardClick(card);
+          });
+        }
+
+        els.handCards.appendChild(cardEl);
+      });
     }
 
-    // 6. Modals (Initial Wild Picker, Play Wild Picker, Game Over)
+    // === 6. Trigger State-Diffed Animations & Deterministic DOM Hooks ===
+    if (isDeal) {
+      hideBanner();
+      animTracker.seqCounters.deal += 1;
+      els.viewGame.setAttribute("data-last-anim", "deal");
+      els.viewGame.setAttribute("data-anim-deal-count", String(animTracker.seqCounters.deal));
+      els.handCards.classList.add("anim-deal");
+      animTracker.matchCount += 1;
+
+      scheduleChannelTimer(
+        "deal",
+        () => {
+          els.handCards.classList.remove("anim-deal");
+          for (const cardEl of els.handCards.querySelectorAll(".anim-card-deal")) {
+            cardEl.classList.remove("anim-card-deal");
+            cardEl.style.removeProperty("--deal-index");
+          }
+          for (const flipEl of els.discardPileCard.querySelectorAll(".anim-initial-flip")) {
+            flipEl.classList.remove("anim-initial-flip");
+          }
+          for (const oppEl of els.opponentsStrip.querySelectorAll(".anim-opp-deal")) {
+            oppEl.classList.remove("anim-opp-deal");
+          }
+        },
+        800
+      );
+    }
+
+    if (isDraw) {
+      animTracker.seqCounters.draw += 1;
+      els.viewGame.setAttribute("data-anim-draw-count", String(animTracker.seqCounters.draw));
+      if (!isPlay) {
+        els.viewGame.setAttribute("data-last-anim", "draw");
+      }
+      els.btnDrawPile.classList.add("anim-draw-pile");
+
+      if (drawSourceRect) {
+        if (drawnSelfIds.length > 0) {
+          const targetCard = findChildByDatasetAttr(els.handCards, "cardId", drawnSelfIds[0]);
+          const targetRect = safeGetRect(targetCard) || safeGetRect(els.handCards);
+          spawnFlyingCard(null, drawSourceRect, targetRect, "anim-fly-draw", 440);
+        } else if (drawingOppIds.length > 0) {
+          const oppEl = findChildByDatasetAttr(els.opponentsStrip, "playerId", drawingOppIds[0]);
+          const targetRect = safeGetRect(oppEl) || safeGetRect(els.opponentsStrip);
+          spawnFlyingCard(null, drawSourceRect, targetRect, "anim-fly-draw", 440);
+        }
+      }
+
+      scheduleChannelTimer(
+        "draw",
+        () => {
+          els.btnDrawPile.classList.remove("anim-draw-pile");
+          for (const cardEl of els.handCards.querySelectorAll(".anim-card-draw")) {
+            cardEl.classList.remove("anim-card-draw");
+          }
+          for (const oppEl of els.opponentsStrip.querySelectorAll(".anim-opp-draw")) {
+            oppEl.classList.remove("anim-opp-draw");
+          }
+        },
+        520
+      );
+    }
+
+    if (isPlay) {
+      animTracker.seqCounters.play += 1;
+      els.viewGame.setAttribute("data-anim-play-count", String(animTracker.seqCounters.play));
+      els.viewGame.setAttribute("data-last-anim", "play");
+      els.discardPileCard.classList.add("anim-discard-land");
+
+      const discardTargetRect = safeGetRect(els.discardPileCard);
+      if (playSourceRect && discardTargetRect) {
+        spawnFlyingCard(state.top_card, playSourceRect, discardTargetRect, "anim-fly-play", 420);
+      }
+
+      scheduleChannelTimer(
+        "play",
+        () => {
+          els.discardPileCard.classList.remove("anim-discard-land");
+          for (const landEl of els.discardPileCard.querySelectorAll(".anim-card-land")) {
+            landEl.classList.remove("anim-card-land");
+          }
+        },
+        540
+      );
+    }
+
+    if (!isDeal && prev.status === "playing") {
+      if (isPlaying && state.direction !== prev.direction && els.directionPill) {
+        els.directionPill.classList.add("anim-dir-flip");
+        scheduleChannelTimer(
+          "dir",
+          () => {
+            if (els.directionPill) {
+              els.directionPill.classList.remove("anim-dir-flip");
+            }
+          },
+          560
+        );
+      }
+
+      const colorChanged = state.active_color !== prev.activeColor;
+      const wildPlayed = isPlay && state.top_card && state.top_card.color === "wild";
+      if ((colorChanged || wildPlayed) && els.tableCenter) {
+        els.tableCenter.classList.add("anim-color-flash");
+        scheduleChannelTimer(
+          "color",
+          () => {
+            if (els.tableCenter) {
+              els.tableCenter.classList.remove("anim-color-flash");
+            }
+          },
+          600
+        );
+      }
+
+      let calloutText = "";
+      if (typeof state.last_action === "string" && state.last_action !== prev.lastAction) {
+        if (/caught|penalty|failed to call uno/i.test(state.last_action)) {
+          calloutText = "CAUGHT UNO!";
+        } else if (/called uno/i.test(state.last_action)) {
+          calloutText = "UNO!";
+        }
+      }
+      if (!calloutText && isPlay && state.top_card) {
+        switch (state.top_card.value) {
+          case "skip":
+            calloutText = "SKIP!";
+            break;
+          case "reverse":
+            calloutText = "REVERSE!";
+            break;
+          case "draw2":
+            calloutText = "DRAW +2!";
+            break;
+          case "wild_draw4":
+            calloutText = "WILD +4!";
+            break;
+          case "wild":
+            calloutText = "WILD!";
+            break;
+          default:
+            break;
+        }
+      }
+      if (calloutText) {
+        triggerTableCallout(calloutText);
+      }
+    }
+
+    // Persist snapshot for next state diff
+    const nextOppCounts = {};
+    for (const opp of orderedOpponents) {
+      nextOppCounts[opp.id] = opp.card_count;
+    }
+    animTracker.roomCode = state.room_code;
+    animTracker.status = state.status;
+    animTracker.topCardId = topCardId;
+    animTracker.discardCount = state.discard_pile_count ?? 0;
+    animTracker.drawCount = state.draw_pile_count ?? 0;
+    animTracker.handIds = hand.map((c) => c.id);
+    animTracker.oppCounts = nextOppCounts;
+    animTracker.lastAction = state.last_action || "";
+    animTracker.currentTurnPlayerId = state.current_turn_player_id || null;
+    animTracker.direction = state.direction;
+    animTracker.activeColor = state.active_color || null;
+
+    // === 7. Modals (Initial Wild Picker, Play Wild Picker, Game Over) ===
     if (isYourTurn && state.turn_phase === "choose_initial_color") {
       openWildModal("choose_initial_color", null);
     } else if (wildPickerMode === "choose_initial_color") {
@@ -979,6 +1786,18 @@
     els.btnCreateRoom.addEventListener("click", handleCreateRoom);
     els.landingForm.addEventListener("submit", handleJoinRoom);
 
+    if (els.lobbyChatForm) {
+      els.lobbyChatForm.addEventListener("submit", (event) => {
+        handleChatSubmit(event, "lobby", els.lobbyChatInput);
+      });
+    }
+
+    if (els.gameChatForm) {
+      els.gameChatForm.addEventListener("submit", (event) => {
+        handleChatSubmit(event, "game", els.gameChatInput);
+      });
+    }
+
     els.btnCopyCode.addEventListener("click", () => {
       if (!currentState) return;
       copyText(currentState.room_code, "Room code copied!");
@@ -1085,6 +1904,7 @@
       clearSession();
     }
 
+    renderChatPanels({ forceScroll: false });
     renderApp();
     connectWebSocket();
   }

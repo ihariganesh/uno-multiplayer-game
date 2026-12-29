@@ -3,9 +3,12 @@
 from __future__ import annotations
 
 import random
+import re
 import secrets
+import time
 from dataclasses import dataclass, field
 from typing import Any
+from uuid import uuid4
 
 from uno_game.engine import GameRuleError, UnoGame
 from uno_game.models import MAX_PLAYERS, MIN_PLAYERS
@@ -14,6 +17,8 @@ ROOM_CODE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
 ROOM_CODE_LENGTH = 6
 MAX_ACTION_LOG_ENTRIES = 30
 MAX_PLAYER_NAME_LENGTH = 24
+MAX_CHAT_TEXT_LENGTH = 240
+MAX_CHAT_HISTORY = 50
 
 # Canonical error codes
 INVALID_JSON = "INVALID_JSON"
@@ -95,6 +100,8 @@ class Room:
         self.game: UnoGame | None = None
         self.last_action: str = ""
         self.action_log: list[str] = []
+        self.chat_messages: list[dict[str, Any]] = []
+        self._next_chat_seq: int = 1
 
     def _record_action(self, message: str) -> None:
         self.last_action = message
@@ -295,6 +302,38 @@ class Room:
         self.status = self.game.status
         return desc
 
+    def add_chat_message(self, player_id: str, raw_text: str) -> dict[str, Any]:
+        """Validate, store, and return a room chat message without altering game state."""
+        player = self.get_player(player_id)
+        if player is None:
+            raise RoomError(UNAUTHORIZED, "Player is not in this room")
+        if not isinstance(raw_text, str):
+            raise RoomError(INVALID_ACTION, "text must be a string")
+
+        normalized = re.sub(r"[\r\n\t]+", " ", raw_text)
+        text = "".join(ch for ch in normalized if ord(ch) >= 32 and ord(ch) != 127).strip()
+        if not text:
+            raise RoomError(GAME_RULE_ERROR, "Chat message cannot be empty")
+        if len(text) > MAX_CHAT_TEXT_LENGTH:
+            raise RoomError(
+                GAME_RULE_ERROR,
+                f"Chat message must be {MAX_CHAT_TEXT_LENGTH} characters or fewer",
+            )
+
+        chat_msg: dict[str, Any] = {
+            "id": uuid4().hex[:12],
+            "player_id": player.id,
+            "sender_name": player.name,
+            "text": text,
+            "timestamp": int(time.time() * 1000),
+            "seq": self._next_chat_seq,
+        }
+        self._next_chat_seq += 1
+        self.chat_messages.append(chat_msg)
+        if len(self.chat_messages) > MAX_CHAT_HISTORY:
+            self.chat_messages = self.chat_messages[-MAX_CHAT_HISTORY:]
+        return dict(chat_msg)
+
     def to_player_view(self, viewer_id: str) -> dict[str, Any]:
         """Assemble a sanitized per-player room + game view."""
         viewer = self.get_player(viewer_id)
@@ -337,6 +376,7 @@ class Room:
                 "winner_name": None,
                 "last_action": self.last_action,
                 "action_log": list(self.action_log[-MAX_ACTION_LOG_ENTRIES:]),
+                "chat_messages": [dict(m) for m in self.chat_messages[-MAX_CHAT_HISTORY:]],
             }
 
         game_view = self.game.to_player_view(viewer_id)
@@ -390,6 +430,7 @@ class Room:
             "winner_name": game_view["winner_name"],
             "last_action": game_view["last_action"],
             "action_log": list(game_view["action_log"][-MAX_ACTION_LOG_ENTRIES:]),
+            "chat_messages": [dict(m) for m in self.chat_messages[-MAX_CHAT_HISTORY:]],
         }
 
 
